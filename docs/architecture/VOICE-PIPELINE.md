@@ -2,7 +2,7 @@
 status: shipped
 desk_test: passed 2026-11-10
 sources: [crates/tap/src/lib.rs, crates/host/src/main.rs, crates/host/Cargo.toml]
-updated: 2026-11-10
+updated: 2026-12-22
 ---
 # The voice pipeline
 
@@ -30,7 +30,9 @@ app (DeetsMusic's msedgewebview2.exe child)
   call hears everything. `ideas/auto-route.md` would do this by itself.
 - **WebView2 apps** (DeetsMusic, any Tauri app) play from an `msedgewebview2.exe` child. The
   "include tree" flag does not reach it from the host exe, so `--exe deetsmusic.exe` resolves
-  to that child (`mixer::children_named`).
+  to that child. For DeetsMusic, `select_target` checks all same-name roots for
+  a WebView2 child before falling back to the first root. The CLI and MCP share
+  the player's filename but have no WebView2 child.
 - **48 kHz directly** (`Capture::start_process_at(pid, 48_000)`): the loopback device converts
   to the asked rate, so nothing is resampled in the helper. Until 2026-11-10 it captured
   44.1 kHz and a sinc resampler took it back to 48 kHz.

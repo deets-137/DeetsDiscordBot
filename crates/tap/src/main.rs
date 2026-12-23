@@ -24,7 +24,7 @@
 //!
 //! A WebView2 host (DeetsMusic, any Tauri app) makes its sound in an
 //! `msedgewebview2.exe` child that the "include tree" mode does not reach from the host,
-//! so the capture targets that child (see `mixer::children_named`).
+//! so the capture targets that child (see `resolve_exe`).
 //!
 //! The process helpers and the Rust host's `TapStream` live in `src/lib.rs` (P2). This
 //! binary keeps its own real-time pacer: the Python bot reads stdout at its pace.

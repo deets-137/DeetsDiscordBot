@@ -15,7 +15,6 @@ use std::io::{Read, Seek, SeekFrom};
 use std::time::Duration;
 
 use deets_airplay::capture::Capture;
-use deets_airplay::mixer::children_named;
 use symphonia_core::io::MediaSource;
 
 use windows::core::Interface;
@@ -80,15 +79,36 @@ fn app_name(pid: u32, procs: &HashMap<u32, (u32, String)>) -> Option<String> {
 /// app's children share its name), or its WebView2 child for a WebView2 host.
 pub fn resolve_exe(exe: &str) -> Result<u32, String> {
     let want = exe.to_ascii_lowercase();
-    let procs = snapshot();
+    select_target(&want, &snapshot()).ok_or_else(|| format!("{exe} is not running"))
+}
+
+fn select_target(want: &str, procs: &[(u32, u32, String)]) -> Option<u32> {
     let parent_name: HashMap<u32, String> = procs.iter().map(|(pid, _, exe)| (*pid, exe.clone())).collect();
-    let root = procs
+    let mut roots = procs
         .iter()
-        .filter(|(_, _, e)| *e == want)
-        .find(|(_, parent, _)| parent_name.get(parent).is_none_or(|p| *p != want))
-        .map(|(pid, _, _)| *pid)
-        .ok_or_else(|| format!("{exe} is not running"))?;
-    Ok(children_named(root, WEBVIEW).into_iter().next().unwrap_or(root))
+        .filter(|(_, parent, e)| e == want && parent_name.get(parent).is_none_or(|p| p != want))
+        .map(|(pid, _, _)| *pid);
+    let first = roots.next()?;
+    let webview = |root| procs.iter()
+        .find(|(_, parent, name)| *parent == root && name == WEBVIEW)
+        .map(|(pid, _, _)| *pid);
+    // The player and CLI/MCP share a filename. Only the player hosts WebView2.
+    webview(first)
+        .or_else(|| (want == "deetsmusic.exe").then(|| roots.find_map(webview)).flatten())
+        .or(Some(first))
+}
+
+#[test]
+fn player_after_cli_targets_webview_tree_even_when_paused() {
+    let app = "deetsmusic.exe";
+    let processes = [
+        (1, 0, app.into()), (2, 0, app.into()), (3, 2, WEBVIEW.into()),
+        (4, 3, WEBVIEW.into()),
+    ];
+    assert_eq!(select_target(app, &processes), Some(3));
+    assert_eq!(select_target(app, &processes[1..]), Some(3));
+    assert_eq!(select_target("missing.exe", &processes), None);
+    assert_eq!(select_target("other.exe", &[(5, 0, "other.exe".into())]), Some(5));
 }
 
 // --- sessions ----------------------------------------------------------------------------
