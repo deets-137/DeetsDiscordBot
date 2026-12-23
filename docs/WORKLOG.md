@@ -2,12 +2,25 @@
 status: sop
 desk_test: none
 sources: []
-updated: 2026-11-11
+updated: 2026-12-22
 ---
 # DeetsDiscordBot — Work log
 
 One dated `##` per sitting, newest first. An old entry is never corrected. DeetsOTD's earlier
 history is in `git log` and docs/archive/.
+
+## 2026-12-22 — Live voice check
+
+The launcher loaded the new host. Discord reported ready and the commands
+synced. The owner confirmed that joining works again.
+
+## 2026-12-22 — Keep voice membership separate per server
+
+Discord reported the user in voice with the bot allowed to join, but
+`/vc play` asked them to join first. The host stored one channel per user
+across all servers. A late leave could erase the new join. Keyed the
+roster by server and user. Both regression tests passed with
+`cargo test --locked -p lildeets-host`. See the switch test in features/VC.md.
 
 ## 2026-11-11 (later) — the Activity's full player, grow, swap and scenery, built (not released)
 

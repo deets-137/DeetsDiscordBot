@@ -2,7 +2,7 @@
 status: shipped
 desk_test: open
 sources: [crates/launcher/src/main.rs, crates/host/src/main.rs, crates/logic/src/main.rs, crates/logic/src/commands.rs, crates/logic/src/relay.rs, crates/ipc/src/lib.rs, crates/rest/src/lib.rs, crates/relay-client/src/lib.rs, Cargo.toml]
-updated: 2026-11-11
+updated: 2026-12-22
 ---
 # The bot: three processes
 
@@ -32,6 +32,10 @@ so the host knows someone will start it again.
 - **The gateway:** twilight-gateway 0.18, one shard, intents **Guilds** and **Guild Voice
   States**. It reads READY, RESUMED, GUILD_CREATE, VOICE_STATE_UPDATE, VOICE_SERVER_UPDATE and
   INTERACTION_CREATE; an interaction goes to the logic as JSON.
+- **Voice membership:** the host tracks each user separately in each server.
+  A leave or a fresh server snapshot can only change that server's entries.
+  This preserves the new channel when the previous server reports a late leave.
+  Each new gateway session gets fresh voice lists from Discord via GUILD_CREATE.
 - **Voice:** songbird's `driver` with our glue (op 4 self-deafened → our VOICE_STATE_UPDATE
   and VOICE_SERVER_UPDATE → `Driver::connect`); DAVE by songbird (architecture/VOICE-PIPELINE.md).
   The capture is `deets_tap::TapStream`, opened on the blocking pool. Leaves when no person

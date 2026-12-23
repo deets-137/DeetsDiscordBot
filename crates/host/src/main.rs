@@ -337,6 +337,34 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 
 // --- the host -----------------------------------------------------------------------------
 
+/// Discord can deliver the new server's join before the old server's leave.
+#[derive(Default)]
+struct VoiceRoster(HashMap<(u64, u64), u64>);
+
+impl VoiceRoster {
+    fn channel(&self, guild: u64, user: u64) -> Option<u64> {
+        self.0.get(&(guild, user)).copied()
+    }
+
+    /// Return the old channel in this guild for the leave-when-alone check.
+    fn update(&mut self, guild: u64, user: u64, channel: Option<u64>) -> Option<u64> {
+        match channel {
+            Some(c) => self.0.insert((guild, user), c),
+            None => self.0.remove(&(guild, user)),
+        }
+    }
+
+    fn replace(&mut self, guild: u64, members: impl Iterator<Item = (u64, u64)>) {
+        self.0.retain(|(g, _), _| *g != guild);
+        self.0.extend(members.map(|(user, channel)| ((guild, user), channel)));
+    }
+
+    fn members(&self, channel: u64) -> impl Iterator<Item = u64> + '_ {
+        // Channel IDs are globally unique.
+        self.0.iter().filter_map(move |(&(_, user), &c)| (c == channel).then_some(user))
+    }
+}
+
 struct Host {
     sender: MessageSender,
     inbox: mpsc::UnboundedSender<Inbox>,
@@ -344,8 +372,7 @@ struct Host {
     app_id: Option<u64>,
     guilds: Vec<u64>,
     bots: HashSet<u64>,
-    /// user → (guild, channel)
-    voice: HashMap<u64, (u64, u64)>,
+    voice: VoiceRoster,
     calls: HashMap<u64, Call>,
     gains: HashMap<u64, f32>,
     pending: HashMap<u64, Pending>,
@@ -406,7 +433,7 @@ impl Host {
     }
 
     fn people_in(&self, channel: u64) -> Vec<u64> {
-        let mut v: Vec<u64> = self.voice.iter().filter(|(u, (_, c))| *c == channel && self.is_person(**u)).map(|(u, _)| *u).collect();
+        let mut v: Vec<u64> = self.voice.members(channel).filter(|u| self.is_person(*u)).collect();
         v.sort_unstable();
         v
     }
@@ -858,7 +885,10 @@ impl Host {
         match msg {
             ToHost::Hello { .. } => {}
             ToHost::WhereIs { request_id, guild, user } => {
-                let channel = self.voice.get(&user).filter(|(g, _)| *g == guild).map(|(_, c)| *c);
+                let channel = self.voice.channel(guild, user);
+                if channel.is_none() {
+                    debug!(guild, loaded = self.loaded.contains(&guild), "voice: member absent from this server's voice list");
+                }
                 self.send_logic(ToLogic::MemberVoice { request_id, user, guild, channel }).await;
             }
             // A person's /vc command replaces a rejoin in progress.
@@ -935,19 +965,16 @@ impl Host {
                     self.bots.extend(g.members.iter().filter(|m| m.user.bot).map(|m| m.user.id.get()));
                     // The guild's whole voice list: drop what we had (people who left while
                     // the gateway was down), then take Discord's.
-                    self.voice.retain(|_, (vg, _)| *vg != gid);
-                    for vs in &g.voice_states {
-                        if let Some(c) = vs.channel_id {
-                            self.voice.insert(vs.user_id.get(), (gid, c.get()));
-                        }
-                    }
+                    self.voice.replace(gid, g.voice_states.iter().filter_map(|vs| {
+                        Some((vs.user_id.get(), vs.channel_id?.get()))
+                    }));
                     if !self.guilds.contains(&gid) {
                         self.guilds.push(gid);
                     }
                     // After a new session: is the bot still in its call there?
                     let in_call = self.calls.get(&gid).filter(|c| c.connected).and_then(|c| c.channel);
                     if let (Some(channel), Some(me)) = (in_call, self.me) {
-                        if self.voice.get(&me) != Some(&(gid, channel)) {
+                        if self.voice.channel(gid, me) != Some(channel) {
                             self.lose_call(gid, "not in the call after a new gateway session").await;
                         }
                     }
@@ -962,33 +989,23 @@ impl Host {
                         self.bots.insert(user);
                     }
                 }
-                let before = self.voice.get(&user).copied();
-                match (vs.guild_id, vs.channel_id) {
-                    (Some(g), Some(c)) => {
-                        self.voice.insert(user, (g.get(), c.get()));
-                    }
-                    _ => {
-                        self.voice.remove(&user);
-                    }
-                }
-                let guild = vs.guild_id.map(|g| g.get()).or(before.map(|(g, _)| g));
+                let Some(g) = vs.guild_id.map(|g| g.get()) else { return };
+                let before = self.voice.update(g, user, vs.channel_id.map(|c| c.get()));
                 if Some(user) == self.me {
-                    if let Some(g) = guild {
-                        if let Some(p) = self.pending.get_mut(&g) {
-                            p.session = Some(vs.session_id.clone());
-                            self.try_connect(g);
-                        } else if vs.channel_id.is_none() {
-                            // Disconnected from outside (kicked, channel deleted).
-                            if let Some(mut call) = self.calls.remove(&g) {
-                                call.driver.leave();
-                                info!(guild = g, "voice: disconnected by Discord");
-                            }
-                        } else if let Some(call) = self.calls.get_mut(&g) {
-                            call.channel = vs.channel_id.map(|c| c.get());
-                            call.session = Some(vs.session_id.clone());
+                    if let Some(p) = self.pending.get_mut(&g) {
+                        p.session = Some(vs.session_id.clone());
+                        self.try_connect(g);
+                    } else if vs.channel_id.is_none() {
+                        // Disconnected from outside (kicked, channel deleted).
+                        if let Some(mut call) = self.calls.remove(&g) {
+                            call.driver.leave();
+                            info!(guild = g, "voice: disconnected by Discord");
                         }
+                    } else if let Some(call) = self.calls.get_mut(&g) {
+                        call.channel = vs.channel_id.map(|c| c.get());
+                        call.session = Some(vs.session_id.clone());
                     }
-                } else if let Some((g, old_channel)) = before {
+                } else if let Some(old_channel) = before {
                     // Leave when alone (docs/archive/bot/voice.py on_voice_state_update).
                     let bot_channel = self.calls.get(&g).and_then(|c| c.channel);
                     let left_it = vs.channel_id.map(|c| c.get()) != Some(old_channel);
@@ -997,7 +1014,7 @@ impl Host {
                         return;
                     }
                 }
-                if guild.is_some_and(|g| self.calls.contains_key(&g)) {
+                if self.calls.contains_key(&g) {
                     self.push_snapshot(None).await;
                 }
             }
@@ -1309,7 +1326,7 @@ async fn run() -> Result<i32, String> {
         app_id: None,
         guilds: Vec::new(),
         bots: HashSet::new(),
-        voice: HashMap::new(),
+        voice: VoiceRoster::default(),
         calls: HashMap::new(),
         gains: HashMap::new(),
         pending: HashMap::new(),
@@ -1526,4 +1543,42 @@ fn spawn_reader(gen: u64, mut reader: tokio::net::tcp::OwnedReadHalf, inbox: mps
         };
         let _ = inbox.send(Inbox::LogicGone { gen, error });
     });
+}
+
+#[cfg(test)]
+mod voice_tests {
+    use super::VoiceRoster;
+
+    #[test]
+    fn switch_servers_in_either_order() {
+        for join_first in [true, false] {
+            let mut voice = VoiceRoster::default();
+            voice.update(1, 7, Some(10));
+            if join_first {
+                assert_eq!(voice.update(2, 7, Some(20)), None);
+            }
+            assert_eq!(voice.update(1, 7, None), Some(10));
+            if !join_first {
+                voice.update(2, 7, Some(20));
+            }
+            assert_eq!(voice.update(1, 7, None), None);
+            assert_eq!(voice.channel(1, 7), None);
+            assert_eq!(voice.members(10).count(), 0);
+            assert_eq!(voice.channel(2, 7), Some(20));
+            assert_eq!(voice.members(20).collect::<Vec<_>>(), [7]);
+        }
+    }
+
+    #[test]
+    fn server_snapshot_and_channel_move_are_isolated() {
+        let mut voice = VoiceRoster::default();
+        voice.replace(2, [(7, 20), (8, 20)].into_iter());
+        voice.replace(1, [(7, 10)].into_iter());
+        assert_eq!(voice.channel(2, 7), Some(20));
+        voice.replace(1, std::iter::empty());
+        assert_eq!(voice.channel(1, 7), None);
+        assert_eq!(voice.update(2, 7, Some(21)), Some(20));
+        assert_eq!(voice.members(20).collect::<Vec<_>>(), [8]);
+        assert_eq!(voice.channel(2, 7), Some(21));
+    }
 }

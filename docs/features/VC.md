@@ -2,7 +2,7 @@
 status: shipped
 desk_test: passed 2026-11-10
 sources: [crates/logic/src/commands.rs, crates/host/src/main.rs]
-updated: 2026-11-10
+updated: 2026-12-22
 ---
 # /vc — play one of this PC's apps into a call
 
@@ -38,3 +38,18 @@ When the app is DeetsMusic, the reply adds "Everyone here can use `/dm`".
 2. `/vc play app:deetsmusic.exe` with DeetsMusic at 100% in the Windows mixer and routed to an
    unused output: the call hears it, the PC is quiet.
 3. Everyone else leaves: the bot leaves.
+
+### Regression check (2026-12-20, open)
+Keep a DeetsMusic CLI or MCP process running. Start `/vc play app:deetsmusic.exe`
+while the player is paused. Start a song and confirm that a listener hears it.
+The streaming log should name the player's WebView2 process, even if the CLI started first.
+
+### Switch servers (2026-12-22)
+The owner confirmed that the bot joined after the live update. The full
+round trip below remains a regression check.
+
+Move directly between two servers where the bot is installed. Run
+`/vc play` from the destination server. The bot should join on the first
+try without a manual reconnect. Switch back and repeat. Check that it
+leaves the old channel when the last person leaves. The host tests cover
+both arrival orders, duplicate leaves, channel moves and server snapshots.
